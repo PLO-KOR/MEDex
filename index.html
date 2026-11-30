@@ -63,6 +63,12 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 #pal{display:none;flex-wrap:wrap;gap:8px;padding:8px 10px;background:#fff;border-bottom:1px solid var(--line)}
 #pal.on{display:flex}
 #pal i{width:34px;height:34px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #9CA3AF}
+#body img{max-width:100%;height:auto;vertical-align:bottom;border-radius:4px;cursor:pointer;-webkit-user-drag:none}
+#imgSel{position:fixed;display:none;z-index:40;border:2px solid #2563eb;border-radius:4px;pointer-events:none}
+#imgSel .hdl{position:absolute;right:-10px;bottom:-10px;width:24px;height:24px;border-radius:7px;background:#2563eb;border:2px solid #fff;pointer-events:auto;touch-action:none;cursor:nwse-resize}
+#imgSel .chips{position:absolute;left:-2px;top:-42px;display:flex;gap:4px;pointer-events:auto;background:#fff;border:1px solid #d5d7e3;border-radius:10px;padding:3px;box-shadow:0 2px 8px rgba(0,0,0,.18);white-space:nowrap}
+#imgSel .chips button{border:0;background:#eef0fb;border-radius:7px;min-width:34px;height:30px;font-size:13px;padding:0 7px;color:#1f2937}
+#imgSel .chips button.del{background:#fee2e2;color:#b91c1c}
 #body{flex:1;overflow:auto;padding:14px 14px 40vh;font-size:17px;line-height:1.55;white-space:pre-wrap;word-break:break-word;outline:none;color:var(--ink);-webkit-user-select:text;user-select:text;caret-color:var(--ink)}
 ::highlight(done){text-decoration:line-through}
 #title{flex:1;min-width:0;font-size:18px;font-weight:700;border:0;background:transparent;padding:6px;border-radius:8px;color:var(--ink)}
@@ -113,12 +119,14 @@ dialog .acts{display:flex;gap:8px;justify-content:flex-end}
     <button data-a="color" title="글자 색"><span id="colA" style="border-bottom:4px solid #111827">A</span></button>
     <span class="sep"></span>
     <button data-a="box" title="체크박스">□</button>
+    <button data-a="img" title="이미지 넣기 (복사한 이미지는 그냥 붙여넣기)">🖼</button>
     <button data-a="sym" title="즐겨찾는 기호">★</button>
     <span class="sep"></span>
     <button data-a="undo" title="되돌리기 (Ctrl+Z)">↶</button>
     <button data-a="redo" title="다시 실행 (Ctrl+Y)">↷</button>
   </div>
   <div id="pal"></div>
+  <input type="file" id="imgFile" accept="image/*" multiple hidden>
   <div class="msg" id="edMsg"></div>
   <div id="body" contenteditable="true" spellcheck="false" autocapitalize="off" autocorrect="off"></div>
 </section>
@@ -188,10 +196,16 @@ async function makePw(password) {
   const s = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   return { pw: { s, h: bytesToHex(await pbkdf2(password, hexToBytes(s))) }, key: await encKey(s, password) };
 }
+/* 메모 안의 이미지: 글 속 자리표시 글자(U+FFFC) 하나 = 이미지 하나. 자료는 메모의 imgs 목록에 순서대로 저장 ({d: base64, t: "png"|"jpeg", w: 보이는 너비px}) */
+const OBJ = "\ufffc", IMG_MAX_PX = 1280, IMG_MAX_BYTES = 700 * 1024, IMG_DEF_W = 260, IMG_MIN_W = 24, IMG_MAX_COUNT = 100;
+const BLANK_IMG = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+const validImgs = l => Array.isArray(l) && l.length <= 400 && l.every(x => x && typeof x.d === "string" && (x.t === "png" || x.t === "jpeg"));
+const imgSrc = x => "data:image/" + x.t + ";base64," + x.d;
+const imgSig = l => (l || []).map(x => x.t + ":" + x.w + ":" + x.d.length + ":" + x.d.slice(-24)).join("|");
 const MAX_FAV = 2, MAX_SYMBOLS = 50, MAX_SYMBOL_LEN = 20, TRASH_DAYS = 30, PW_RULE = /^[A-Za-z][0-9]{4}$/;
 function normalizeNotes(d) {
   let c = 0;
-  for (const n of d.notes) { if (n.fav && ++c > MAX_FAV) n.fav = false; }
+  for (const n of d.notes) { if (n.fav && ++c > MAX_FAV) n.fav = false; if ("imgs" in n && !validImgs(n.imgs)) delete n.imgs; }
   d.notes = d.notes.map((n, i) => [n, i]).sort((a, b) => (b[0].fav ? 1 : 0) - (a[0].fav ? 1 : 0) || a[1] - b[1]).map(x => x[0]);
 }
 async function decryptPayload(key, e) {
@@ -332,16 +346,31 @@ function makeSpan(s, f, col) {
   if (col) sp.style.color = col;
   sp.textContent = s; return sp;
 }
-function renderBody(text, runs) {
-  body.textContent = "";
+function makeImg(x) {
+  const im = document.createElement("img");
+  im.src = x && x.d ? imgSrc(x) : BLANK_IMG; im.draggable = false; im.alt = "";
+  im.style.width = Math.max(IMG_MIN_W, Math.min(4000, ((x && x.w) | 0) || IMG_DEF_W)) + "px";
+  return im;
+}
+function buildFrag(text, runs, imgs) {  // 글+서식+이미지 -> 화면 조각
+  const frag = document.createDocumentFragment(); let j = 0;
+  const put = (parent, str) => str.split(OBJ).forEach((p, k) => {
+    if (k > 0) { parent.append(imgs && imgs[j] ? makeImg(imgs[j]) : document.createTextNode(OBJ)); j++; }
+    if (p) parent.append(document.createTextNode(p));
+  });
   let pos = 0;
   const rs = (runs || []).map(r => [r[0] | 0, r[1] | 0, r[2] | 0, r[3] || ""]).filter(r => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
   for (const [a, b, f, c] of rs) {
     if (a < pos || b > text.length) continue;
-    if (a > pos) body.append(document.createTextNode(text.slice(pos, a)));
-    body.append(makeSpan(text.slice(a, b), f, c)); pos = b;
+    if (a > pos) put(frag, text.slice(pos, a));
+    const sp = makeSpan("", f, c); put(sp, text.slice(a, b)); frag.append(sp); pos = b;
   }
-  if (pos < text.length) body.append(document.createTextNode(text.slice(pos)));
+  if (pos < text.length) put(frag, text.slice(pos));
+  return frag;
+}
+function renderBody(text, runs, imgs) {
+  hideImgSel();
+  body.textContent = ""; body.append(buildFrag(text, runs, imgs));
   ensureSentinel(); updateStrike();
 }
 function ensureSentinel() {
@@ -354,8 +383,13 @@ function rgbHex(c) {
   if (m) return "#" + [m[1], m[2], m[3]].map(v => (+v).toString(16).padStart(2, "0")).join("");
   return /^#[0-9a-f]{6}$/.test(c) ? c : "";
 }
+function imgOf(el) {
+  const m = /^data:image\/(png|jpeg);base64,(.*)$/s.exec(el.getAttribute("src") || "");
+  const w = Math.round(parseFloat(el.style.width)) || Math.round(el.getBoundingClientRect().width) || IMG_DEF_W;
+  return { d: m ? m[2] : "", t: m ? m[1] : "png", w: Math.max(IMG_MIN_W, Math.min(4000, w)) };
+}
 function serialize(root = body) {
-  let text = "", runs = [];
+  let text = "", runs = [], imgs = [];
   const emit = (s, st) => {
     s = s.replace(/\r/g, "").replace(/​/g, "").replace(/ /g, " ");
     if (!s) return;
@@ -373,6 +407,7 @@ function serialize(root = body) {
       if (ch.nodeType === 3) { emit(ch.data, st); continue; }
       if (ch.nodeType !== 1) continue;
       const tag = ch.tagName;
+      if (tag === "IMG") { text += OBJ; imgs.push(imgOf(ch)); continue; }
       if (tag === "BR") { if (!(ch.dataset && ch.dataset.s)) emit("\n", st); continue; }
       const ns = { ...st };
       if (tag === "B" || tag === "STRONG") ns.b = true;
@@ -393,7 +428,7 @@ function serialize(root = body) {
     }
   };
   walk(root, { b: false, u: false, sz: 0, col: "" });
-  return { text, runs };
+  return { text, runs, imgs };
 }
 
 /* 체크된 체크박스 오른쪽, 그 줄 끝까지 취소선 (화면 표시만, 저장 서식에는 넣지 않는다) */
@@ -420,7 +455,7 @@ function updateStrike() {
 let dirty = false, saving = false, saveTimer = null;
 function markDirty() {
   dirty = true; say("#edMsg", "수정됨…");
-  try { localStorage.setItem("medex_draft", JSON.stringify({ ref: S.cur && S.cur.ref, ...serialize(), t: Date.now() })); } catch (_) {}
+  try { const sn = serialize(); if (sn.imgs.length) localStorage.removeItem("medex_draft"); else localStorage.setItem("medex_draft", JSON.stringify({ ref: S.cur && S.cur.ref, text: sn.text, runs: sn.runs, t: Date.now() })); } catch (_) {}
   clearTimeout(saveTimer);
   if (!S.data || S.data.autosave !== false) saveTimer = setTimeout(() => saveNow(true), 3000);
 }
@@ -431,7 +466,7 @@ body.addEventListener("beforeinput", e => {
     const t = e.dataTransfer ? e.dataTransfer.getData("text/plain") : "";
     const tt = t.replace(/\r\n?/g, "\n");
     if (!tt) return;
-    if (e.inputType === "insertFromPaste" && memoClip && memoClip.text === tt && pasteRich(memoClip)) return;  // 메모 안에서 복사한 글자는 서식까지 붙여넣는다
+    if (e.inputType === "insertFromPaste" && memoClip && clipText(memoClip) === tt && pasteRich(memoClip)) return;  // 메모 안에서 복사한 글자는 서식까지 붙여넣는다
     document.execCommand("insertText", false, tt);
   }
 });
@@ -442,27 +477,32 @@ function textOffset(node, off) {
   const d = document.createElement("div"); d.append(r.cloneContents());
   return serialize(d).text.length;
 }
+async function copyImageOut(x, label) {
+  try {
+    const im = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = imgSrc(x); });
+    const cv = document.createElement("canvas"); cv.width = im.naturalWidth; cv.height = im.naturalHeight; cv.getContext("2d").drawImage(im, 0, 0);
+    const png = await new Promise(r => cv.toBlob(r, "image/png"));
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png, "text/plain": new Blob([label], { type: "text/plain" }) })]);
+  } catch (err) {  }  // 권한이 없으면 메모 안에서 붙여넣는 것만 돼요
+}
+const clipText = c => c.text.replace(/\ufffc/g, "[이미지]");  // 다른 앱에는 이미지 자리가 이렇게 전달돼요
 function copySelection(e, cut) {
   const r = selRange(); if (!r || r.collapsed) return;
   const full = serialize(), a = textOffset(r.startContainer, r.startOffset), b = textOffset(r.endContainer, r.endOffset);
   const text = full.text.slice(a, b); if (!text) return;
   const runs = [];
   for (const q of full.runs) { const x = Math.max(q[0], a), y = Math.min(q[1], b); if (y > x) runs.push(q.length > 3 ? [x - a, y - a, q[2], q[3]] : [x - a, y - a, q[2]]); }
-  memoClip = { text, runs };
-  e.clipboardData.setData("text/plain", text); e.preventDefault();
+  const n0 = (full.text.slice(0, a).match(/\ufffc/g) || []).length, n1 = (text.match(/\ufffc/g) || []).length;
+  memoClip = { text, runs, imgs: full.imgs.slice(n0, n0 + n1) };
+  e.clipboardData.setData("text/plain", clipText(memoClip)); e.preventDefault();
+  if (full.text.slice(a, b) === OBJ && memoClip.imgs.length === 1) copyImageOut(memoClip.imgs[0], clipText(memoClip));  // 이미지 하나만 복사하면 다른 앱에도 이미지로 붙여넣을 수 있게
   if (cut) { document.execCommand("delete"); }
 }
 body.addEventListener("copy", e => copySelection(e, false));
 body.addEventListener("cut", e => copySelection(e, true));
 function pasteRich(clip) {
   const r = selRange(); if (!r) return false;
-  const frag = document.createDocumentFragment();
-  let pos = 0;
-  for (const [a, b, f, c] of clip.runs) {
-    if (a > pos) frag.append(document.createTextNode(clip.text.slice(pos, a)));
-    frag.append(makeSpan(clip.text.slice(a, b), f, c || "")); pos = b;
-  }
-  if (pos < clip.text.length) frag.append(document.createTextNode(clip.text.slice(pos)));
+  const frag = buildFrag(clip.text, clip.runs, clip.imgs);
   // 서식이 없는 자리에 붙이는 경우는 브라우저 기록에 남겨서 Ctrl+Z 로 되돌릴 수 있게 한다
   let plain = true; for (let n = r.startContainer; n && n !== body; n = n.parentNode) if (n.nodeType === 1 && n.getAttribute("style")) plain = false;
   if (plain) {
@@ -581,10 +621,157 @@ $("#tools").addEventListener("click", e => {
   else if (a === "bold") { document.execCommand("styleWithCSS", false, true); document.execCommand("bold"); markDirty(); }
   else if (a === "underline") { document.execCommand("styleWithCSS", false, true); document.execCommand("underline"); markDirty(); }
   else if (a === "color") { snapRange(true); $("#pal").classList.toggle("on"); }
+  else if (a === "img") { $("#imgFile").click(); }
   else if (a === "box") { document.execCommand("insertText", false, BOX_OFF + " "); updateStrike(); markDirty(); }
   else if (a === "undo") { document.execCommand("undo"); ensureSentinel(); updateStrike(); markDirty(); }
   else if (a === "redo") { document.execCommand("redo"); ensureSentinel(); updateStrike(); markDirty(); }
 });
+
+/* ===== 이미지: 붙여넣기 / 넣기 / 크기 조절 ===== */
+async function loadBitmap(file) {
+  try { if (window.createImageBitmap) return await createImageBitmap(file); } catch (_) {}
+  return await new Promise((ok, no) => { const u = URL.createObjectURL(file), im = new Image(); im.onload = () => { URL.revokeObjectURL(u); ok(im); }; im.onerror = () => no(new Error("이미지를 열 수 없어요")); im.src = u; });
+}
+const blobOf = (cv, type, q) => new Promise(ok => cv.toBlob(ok, type, q));
+const b64Of = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = no; r.readAsDataURL(blob); });
+async function fileToImg(file) {  // 최대 1280px, 약 700KB 이하로 줄인다. 투명하면 PNG, 아니면 JPEG
+  const bmp = await loadBitmap(file);
+  let w = bmp.width, h = bmp.height; if (!w || !h) throw new Error("이미지를 열 수 없어요");
+  const nat = w, sc0 = Math.min(1, IMG_MAX_PX / Math.max(w, h)); w = Math.max(1, Math.round(w * sc0)); h = Math.max(1, Math.round(h * sc0));
+  let cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  let cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(bmp, 0, 0, w, h);
+  let alpha = false;
+  if (file.type !== "image/jpeg") {
+    const st = Math.max(1, Math.floor(w / 40)), sy = Math.max(1, Math.floor(h / 40));
+    const px = cx.getImageData(0, 0, w, h).data;
+    for (let y = 0; y < h && !alpha; y += sy) for (let x = 0; x < w; x += st) if (px[(y * w + x) * 4 + 3] < 250) { alpha = true; break; }
+  }
+  let q = 0.85, blob = null;
+  for (let i = 0; i < 12; i++) {
+    if (alpha) blob = await blobOf(cv, "image/png");
+    else { const c2 = document.createElement("canvas"); c2.width = cv.width; c2.height = cv.height; const x2 = c2.getContext("2d"); x2.fillStyle = "#fff"; x2.fillRect(0, 0, c2.width, c2.height); x2.drawImage(cv, 0, 0); blob = await blobOf(c2, "image/jpeg", q); }
+    if (!blob) throw new Error("이미지를 변환하지 못했어요");
+    if (blob.size <= IMG_MAX_BYTES || Math.max(cv.width, cv.height) < 120) break;
+    if (!alpha && q > 0.6) q -= 0.1;
+    else { const nw = Math.round(cv.width * 0.85), nh = Math.round(cv.height * 0.85), c3 = document.createElement("canvas"); c3.width = nw; c3.height = nh; c3.getContext("2d").drawImage(cv, 0, 0, nw, nh); cv = c3; }
+  }
+  const dw = Math.max(IMG_MIN_W, Math.min(cv.width, nat, IMG_DEF_W, Math.max(IMG_MIN_W, body.clientWidth - 40)));
+  return { d: await b64Of(blob), t: alpha ? "png" : "jpeg", w: dw };
+}
+let lastCaret = null;
+document.addEventListener("selectionchange", () => { const r = selRange(); if (r) lastCaret = r.cloneRange(); });
+async function insertImageFiles(files) {
+  const list = [...files].filter(f => f.type.startsWith("image/")); if (!list.length) return;
+  body.focus();
+  const r0 = selRange() ? null : lastCaret && body.contains(lastCaret.startContainer) ? lastCaret : null;
+  if (r0) { const s = getSelection(); s.removeAllRanges(); s.addRange(r0); }
+  else if (!selRange()) { const r = document.createRange(); r.selectNodeContents(body); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  for (const f of list) {
+    if (serialize().imgs.length >= IMG_MAX_COUNT) { say("#edMsg", "이미지는 한 메모에 " + IMG_MAX_COUNT + "개까지 넣을 수 있어요", true); break; }
+    try {
+      say("#edMsg", "이미지 처리 중…");
+      const x = await fileToImg(f);
+      body.focus();
+      document.execCommand("insertHTML", false, '<img src="' + imgSrc(x) + '" style="width:' + x.w + 'px">');  // 브라우저의 되돌리기 기록에 남는다
+      ensureSentinel(); updateStrike(); markDirty();
+    } catch (e) { say("#edMsg", "이미지를 넣지 못했어요: " + (e.message || e), true); }
+  }
+}
+body.addEventListener("paste", e => {  // 복사한 이미지 붙여넣기 (글자가 같이 있으면 글자가 먼저)
+  const cd = e.clipboardData; if (!cd) return;
+  const txt = cd.getData("text/plain");
+  if (txt && txt.trim()) return;
+  const files = [...(cd.files || [])].filter(f => f.type.startsWith("image/"));
+  for (const it of cd.items || []) if (it.kind === "file" && it.type.startsWith("image/") && !files.length) { const f = it.getAsFile(); if (f) files.push(f); }
+  if (files.length) { e.preventDefault(); e.stopPropagation(); insertImageFiles(files); }
+}, true);
+body.addEventListener("dragover", e => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
+body.addEventListener("drop", e => {  // 폴더에서 이미지 파일을 끌어다 놓기: 놓은 자리에 넣는다
+  const fs = [...(e.dataTransfer ? e.dataTransfer.files : [])].filter(f => f.type.startsWith("image/"));
+  if (!fs.length) return;
+  e.preventDefault(); e.stopPropagation();
+  let r = null;
+  try { if (document.caretRangeFromPoint) r = document.caretRangeFromPoint(e.clientX, e.clientY); else if (document.caretPositionFromPoint) { const c = document.caretPositionFromPoint(e.clientX, e.clientY); if (c) { r = document.createRange(); r.setStart(c.offsetNode, c.offset); r.collapse(true); } } } catch (_) {}
+  if (r && body.contains(r.startContainer)) { lastCaret = r; body.focus(); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  insertImageFiles(fs);
+}, true);
+$("#imgFile").onchange = e => { const fs = [...e.target.files]; e.target.value = ""; insertImageFiles(fs); };
+const imgSel = document.createElement("div"); imgSel.id = "imgSel";
+imgSel.innerHTML = '<div class="chips"></div><div class="hdl" title="끌어서 크기 조절"></div>';
+document.body.append(imgSel);
+let selImg = null;
+function placeImgSel() {
+  if (!selImg || !body.isConnected || !body.contains(selImg) || !$("#editor").classList.contains("on")) { imgSel.style.display = "none"; return; }
+  const r = selImg.getBoundingClientRect(), b = body.getBoundingClientRect();
+  if (r.bottom < b.top || r.top > b.bottom) { imgSel.style.display = "none"; return; }
+  Object.assign(imgSel.style, { display: "block", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
+  imgSel.firstChild.style.top = r.top - b.top < 48 ? (r.height + 14) + "px" : "-42px";  // 위쪽 자리가 없으면 아래에 표시
+}
+function hideImgSel() { selImg = null; imgSel.style.display = "none"; }
+function showImgSel(img) {
+  selImg = img;
+  const r = document.createRange(); r.selectNode(img); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+  const ch = imgSel.firstChild; ch.textContent = "";
+  const nat = img.naturalWidth || 400;
+  for (const [t, f] of [["25%", .25], ["50%", .5], ["75%", .75], ["원본", 1], ["맞춤", 0]]) {
+    const b = document.createElement("button"); b.textContent = t;
+    b.onclick = () => setImgWidth(selImg, f ? nat * f : body.clientWidth - 32); ch.append(b);
+  }
+  const sv = document.createElement("button"); sv.textContent = "저장"; sv.onclick = () => saveImgChoice(selImg); ch.append(sv);
+  const d = document.createElement("button"); d.className = "del"; d.textContent = "삭제"; d.onclick = () => { const im = selImg; hideImgSel(); body.focus(); const r2 = document.createRange(); r2.selectNode(im); const s2 = getSelection(); s2.removeAllRanges(); s2.addRange(r2); document.execCommand("delete"); ensureSentinel(); updateStrike(); markDirty(); };
+  ch.append(d); placeImgSel();
+}
+function toast(m) {
+  const d = document.createElement("div"); d.textContent = m;
+  d.style.cssText = "position:fixed;left:50%;bottom:70px;transform:translateX(-50%);background:#111827;color:#fff;padding:9px 16px;border-radius:10px;font-size:14px;z-index:99";
+  document.body.append(d); setTimeout(() => d.remove(), 2200);
+}
+async function imgBlob(img, type) {
+  const im = new Image(); await new Promise((ok, no) => { im.onload = ok; im.onerror = no; im.src = img.src; });
+  const cv = document.createElement("canvas"); cv.width = im.naturalWidth; cv.height = im.naturalHeight;
+  const g = cv.getContext("2d"); if (type === "image/jpeg") { g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); }
+  g.drawImage(im, 0, 0);
+  return await new Promise(r => cv.toBlob(r, type, .92));
+}
+async function writeImg(img, type) {  // 저장 위치를 고를 수 있으면(PC 브라우저) 고르는 창을, 아니면 브라우저의 내려받기를 쓴다
+  const ext = type === "image/jpeg" ? "jpg" : "png";
+  try {
+    if (window.showSaveFilePicker) {
+      const h = await showSaveFilePicker({ suggestedName: "MEDex_이미지." + ext, types: [type === "image/jpeg" ? { description: "JPG 이미지", accept: { "image/jpeg": [".jpg"] } } : { description: "PNG 이미지", accept: { "image/png": [".png"] } }] });
+      const w = await h.createWritable(); await w.write(await imgBlob(img, type)); await w.close(); toast("이미지를 저장했어요"); return;
+    }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(await imgBlob(img, type)); a.download = "MEDex_이미지." + ext;
+    document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  } catch (e) { if (!e || e.name !== "AbortError") toast("이미지를 저장하지 못했어요"); }
+}
+function saveImgChoice(img) {  // PNG / JPG 고르기
+  const ch = imgSel.firstChild; ch.textContent = "";
+  for (const [t, ty] of [["PNG로 저장", "image/png"], ["JPG로 저장", "image/jpeg"], ["취소", ""]]) {
+    const b = document.createElement("button"); b.textContent = t; b.onclick = () => { if (ty) writeImg(img, ty); showImgSel(img); }; ch.append(b);
+  }
+}
+function setImgWidth(img, w) {  // 바꾼 크기를 브라우저의 되돌리기 기록에 남기려고, 이미지를 같은 이미지(새 너비)로 바꿔 넣는다
+  w = Math.round(Math.max(IMG_MIN_W, Math.min(w, body.clientWidth - 16)));
+  body.focus();
+  const r = document.createRange(); r.selectNode(img); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+  const c = img.cloneNode(); c.style.width = w + "px"; c.dataset.u = "1";
+  document.execCommand("insertHTML", false, c.outerHTML);
+  const ni = body.querySelector("img[data-u]");
+  if (ni) { delete ni.dataset.u; showImgSel(ni); } else hideImgSel();
+  ensureSentinel(); updateStrike(); markDirty();
+}
+body.addEventListener("click", e => { if (e.target && e.target.tagName === "IMG") { e.preventDefault(); showImgSel(e.target); } else if (selImg) hideImgSel(); });
+body.addEventListener("contextmenu", e => { if (e.target && e.target.tagName === "IMG") { e.preventDefault(); showImgSel(e.target); } });  // 오른쪽 클릭/꾹 누르기: 이미지 메뉴
+body.addEventListener("scroll", placeImgSel, { passive: true });
+window.addEventListener("resize", placeImgSel);
+body.addEventListener("beforeinput", () => { if (selImg) hideImgSel(); });
+{
+  const h = imgSel.querySelector(".hdl"); let st = null;
+  h.addEventListener("pointerdown", e => { if (!selImg) return; e.preventDefault(); h.setPointerCapture(e.pointerId); st = { x: e.clientX, w: selImg.getBoundingClientRect().width, old: selImg.style.width }; });
+  h.addEventListener("pointermove", e => { if (!st || !selImg) return; const w = Math.max(IMG_MIN_W, Math.min(st.w + (e.clientX - st.x), body.clientWidth - 16)); selImg.style.width = w + "px"; placeImgSel(); });
+  const end = e => { if (!st || !selImg) { st = null; return; } const img = selImg, w = parseFloat(img.style.width), old = st.old; st = null; img.style.width = old; setImgWidth(img, w); };
+  h.addEventListener("pointerup", end); h.addEventListener("pointercancel", end);
+}
 
 /* ===== 인덱스 열기 / 저장 ===== */
 function ask(title, { secret = false, value = "", noInput = false } = {}) {
@@ -605,7 +792,7 @@ async function openNote(i) {
     S.fileId = r.id; S.data = r.data;
     const n = S.data.notes[Math.min(i, S.data.notes.length - 1)];
     const idx = S.data.notes.indexOf(n);
-    let text = n.text || "", fmt = n.fmt, fsig = n.fsig, key = null;
+    let text = n.text || "", fmt = n.fmt, fsig = n.fsig, imgs = n.imgs, key = null;
     if (validPw(n.pw)) {
       busy(false);
       const pw = await ask("'" + n.title + "' 인덱스의 암호를 입력하세요", { secret: true });
@@ -613,13 +800,14 @@ async function openNote(i) {
       busy(true);
       key = await unlockKey(n.pw, pw);
       if (!key) { busy(false); await ask("암호가 맞지 않아요", { noInput: true }); return; }
-      if (validEnc(n.enc)) { const p = await decryptPayload(key, n.enc); text = p.text || ""; fmt = p.fmt; fsig = p.fsig; }
+      if (validEnc(n.enc)) { const p = await decryptPayload(key, n.enc); text = p.text || ""; fmt = p.fmt; fsig = p.fsig; imgs = p.imgs; }
     }
     const runs = fmt && fsig === crc32(text) ? fmt : [];
+    if (!validImgs(imgs)) imgs = [];
     S.cur = { ref: { idx, title: n.title, color: n.color }, key, salt: validPw(n.pw) ? n.pw.s : null };
     $("#title").value = n.title;
     $("#editor").style.setProperty("--tint", tint(n.color || "#F2C94C"));
-    renderBody(text, runs);
+    renderBody(text, runs, imgs);
     dirty = false; say("#edMsg", "");
     push("editor");
     body.scrollTop = 0;
@@ -635,24 +823,25 @@ async function saveNow(auto) {
   try {
     // 암호화는 비동기라서 commit 안에서 쓰지 않고 먼저 만들어 둔다
     let encd = null;
-    if (S.cur.salt) { const p = { text: snap.text }; if (snap.runs.length) { p.fmt = snap.runs; p.fsig = crc32(snap.text); } encd = await encryptPayload(S.cur.key, p); }
+    if (S.cur.salt) { const p = { text: snap.text }; if (snap.runs.length) { p.fmt = snap.runs; p.fsig = crc32(snap.text); } if (snap.imgs.length) p.imgs = snap.imgs; encd = await encryptPayload(S.cur.key, p); }
     await commit(d => {
       let i = findNote(d, ref);
       if (i < 0) { d.notes.push({ title, color: ref.color, text: "" }); i = d.notes.length - 1; }
       const n = d.notes[i];
       if (validPw(n.pw) || S.cur.salt) {
         if (!S.cur.key || !validPw(n.pw) || n.pw.s !== S.cur.salt) throw new Error("다른 기기에서 암호가 바뀌었어요. 목록으로 나갔다가 다시 열어 주세요 (이 내용은 저장하지 않았어요).");
-        n.enc = encd; n.text = ""; delete n.fmt; delete n.fsig;
+        n.enc = encd; n.text = ""; delete n.fmt; delete n.fsig; delete n.imgs;
       } else {
         n.text = snap.text;
         if (snap.runs.length) { n.fmt = snap.runs; n.fsig = crc32(snap.text); } else { delete n.fmt; delete n.fsig; }
+        if (snap.imgs.length) n.imgs = snap.imgs; else delete n.imgs;
       }
       n.title = title;
       S.cur.ref = { idx: i, title, color: n.color };
     });
     // 입력 중에 더 고쳤으면 dirty 유지
     const now = serialize();
-    if (now.text === snap.text && JSON.stringify(now.runs) === JSON.stringify(snap.runs) && $("#title").value.trim() === title) dirty = false;
+    if (now.text === snap.text && JSON.stringify(now.runs) === JSON.stringify(snap.runs) && imgSig(now.imgs) === imgSig(snap.imgs) && $("#title").value.trim() === title) dirty = false;
     try { localStorage.removeItem("medex_draft"); } catch (_) {}
     say("#edMsg", (auto ? "자동 저장됨 " : "저장됨 ") + new Date().toTimeString().slice(0, 5) + " · PC에서는 '다시 불러오기'로 반영해요");
     if (dirty) saveTimer = setTimeout(() => saveNow(true), 1500);
@@ -769,15 +958,15 @@ async function checkOld(ref, old) {
   const i = findNote(S.data, ref), n = S.data.notes[i];
   if (!n || !validPw(n.pw) || !(await unlockKey(n.pw, old))) throw new Error("현재 암호가 맞지 않아요");
 }
-async function plainOf(n, key) { return validEnc(n.enc) ? await decryptPayload(key, n.enc) : { text: n.text || "", fmt: n.fmt, fsig: n.fsig }; }
+async function plainOf(n, key) { return validEnc(n.enc) ? await decryptPayload(key, n.enc) : { text: n.text || "", fmt: n.fmt, fsig: n.fsig, imgs: n.imgs }; }
 async function setPassword(ref) {
   busy(false);
   const pw = await askNewPw(); if (pw === null) return;
   busy(true);
   await commit(async d => {
     const n = needNote(d, ref); if (validPw(n.pw)) throw new Error("이미 암호가 설정돼 있어요");
-    const p = { text: n.text || "" }; if (n.fmt) { p.fmt = n.fmt; p.fsig = n.fsig; }
-    const m = await makePw(pw); n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; delete n.fmt; delete n.fsig;
+    const p = { text: n.text || "" }; if (n.fmt) { p.fmt = n.fmt; p.fsig = n.fsig; } if (validImgs(n.imgs) && n.imgs.length) p.imgs = n.imgs;
+    const m = await makePw(pw); n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; delete n.fmt; delete n.fsig; delete n.imgs;
   });
 }
 async function changePassword(ref) {
@@ -789,7 +978,7 @@ async function changePassword(ref) {
   await commit(async d => {
     const n = needNote(d, ref), key = validPw(n.pw) ? await unlockKey(n.pw, old) : null; if (!key) throw new Error("현재 암호가 맞지 않아요");
     const p = await plainOf(n, key), m = await makePw(pw);
-    n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; delete n.fmt; delete n.fsig;
+    n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; delete n.fmt; delete n.fsig; delete n.imgs;
   });
 }
 async function resetPassword(ref) {
@@ -801,6 +990,7 @@ async function resetPassword(ref) {
     const n = needNote(d, ref), key = validPw(n.pw) ? await unlockKey(n.pw, old) : null; if (!key) throw new Error("현재 암호가 맞지 않아요");
     const p = await plainOf(n, key);
     n.text = p.text || ""; if (p.fmt) { n.fmt = p.fmt; n.fsig = p.fsig; } else { delete n.fmt; delete n.fsig; }
+    if (validImgs(p.imgs) && p.imgs.length) n.imgs = p.imgs; else delete n.imgs;
     delete n.pw; delete n.enc;
   });
 }
@@ -848,7 +1038,7 @@ async function setSetting(patch) {
   try { await commit(d => Object.assign(d, patch)); } catch (e) { say("#setMsg", e.message, true); }
   renderSettings(); updateStrike();
 }
-const M_VERSION = "1.0.4", M_UPDATED = "2026. 11. 19.", CONTACT = "emailofplo@gmail.com";
+const M_VERSION = "1.0.8", M_UPDATED = "2026. 11. 30.", CONTACT = "emailofplo@gmail.com";
 const SET_CATS = [["gen", "일반"], ["ui", "UI"], ["save", "저장"], ["trash", "휴지통"], ["info", "정보"]];
 let setCat = "gen";
 function renderSettings() {
@@ -961,20 +1151,21 @@ async function applyRemote(nd) {
     const leave = msg => { S.cur = null; dirty = false; show("listScr"); renderList(); say("#listMsg", msg, true); };
     if (i < 0) return leave("다른 기기에서 이 인덱스가 바뀌거나 삭제됐어요");
     const n = nd.notes[i];
-    let text = n.text || "", fmt = n.fmt, fsig = n.fsig;
+    let text = n.text || "", fmt = n.fmt, fsig = n.fsig, imgs = n.imgs;
     if (S.cur.salt || validPw(n.pw)) {
       if (!S.cur.key || !validPw(n.pw) || n.pw.s !== S.cur.salt) return leave("다른 기기에서 암호가 바뀌었어요. 다시 열어 주세요");
-      if (validEnc(n.enc)) { const p = await decryptPayload(S.cur.key, n.enc); text = p.text || ""; fmt = p.fmt; fsig = p.fsig; }
+      if (validEnc(n.enc)) { const p = await decryptPayload(S.cur.key, n.enc); text = p.text || ""; fmt = p.fmt; fsig = p.fsig; imgs = p.imgs; }
     }
     const runs = fmt && fsig === crc32(text) ? fmt : [];
+    if (!validImgs(imgs)) imgs = [];
     if (dirty) return;  // 그 사이 입력을 시작했으면 건드리지 않는다
     S.cur.ref = { idx: i, title: n.title, color: n.color };
     if (document.activeElement !== $("#title")) $("#title").value = n.title;
     $("#editor").style.setProperty("--tint", tint(n.color || "#F2C94C"));
     const now = serialize();
-    if (now.text !== text || JSON.stringify(now.runs) !== JSON.stringify(runs)) {
+    if (now.text !== text || JSON.stringify(now.runs) !== JSON.stringify(runs) || imgSig(now.imgs) !== imgSig(imgs)) {
       const off = caretOffset(), top = body.scrollTop;
-      renderBody(text, runs);
+      renderBody(text, runs, imgs);
       if (off !== null) setCaretOffset(Math.min(off, text.length));
       body.scrollTop = top; say("#edMsg", "다른 기기의 변경을 불러왔어요");
     } else updateStrike();
