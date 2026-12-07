@@ -63,6 +63,7 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 #pal{display:none;flex-wrap:wrap;gap:8px;padding:8px 10px;background:#fff;border-bottom:1px solid var(--line)}
 #pal.on{display:flex}
 #pal i{width:34px;height:34px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #9CA3AF}
+#body .lk{color:#1d4ed8;text-decoration:underline;cursor:pointer}
 #body img{max-width:100%;height:auto;vertical-align:bottom;border-radius:4px;cursor:pointer;-webkit-user-drag:none}
 #imgSel{position:fixed;display:none;z-index:40;border:2px solid #2563eb;border-radius:4px;pointer-events:none}
 #imgSel .hdl{position:absolute;right:-10px;bottom:-10px;width:24px;height:24px;border-radius:7px;background:#2563eb;border:2px solid #fff;pointer-events:auto;touch-action:none;cursor:nwse-resize}
@@ -121,6 +122,7 @@ dialog .acts{display:flex;gap:8px;justify-content:flex-end}
     <button data-a="box" title="체크박스">□</button>
     <button data-a="img" title="이미지 넣기 (복사한 이미지는 그냥 붙여넣기)">🖼</button>
     <button data-a="sym" title="즐겨찾는 기호">★</button>
+    <button data-a="link" title="웹 주소를 드래그한 뒤 누르면 눌러서 접속하는 링크가 돼요 (링크 위에서 다시 누르면 해제)" style="font-size:13px;font-weight:700">Link</button>
     <span class="sep"></span>
     <button data-a="undo" title="되돌리기 (Ctrl+Z)">↶</button>
     <button data-a="redo" title="다시 실행 (Ctrl+Y)">↷</button>
@@ -337,13 +339,18 @@ async function refreshList(quiet) {
 
 /* ===== 편집기: 글자+서식 <-> 화면 ===== */
 const body = $("#body");
-function flagsOf(f) { return { b: !!(f & 1), u: !!(f & 2), sz: f & 4 ? -1 : f & 8 ? 1 : 0 }; }
+function flagsOf(f) { return { b: !!(f & 1), u: !!(f & 2), sz: f & 4 ? -1 : f & 8 ? 1 : 0, lk: !!(f & 16) }; }
+const URL_RE = /^(?:https?:\/\/|www\.)\S+$|^[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?::\d+)?(?:[/?#]\S*)?$/iu;
+function urlOf(s) {  // 웹 주소면 접속할 주소(http/https), 아니면 ""
+  s = (s || "").trim(); if (!s || s.includes(OBJ) || !URL_RE.test(s)) return "";
+  return /^https?:\/\//i.test(s) ? s : "https://" + s;
+}
 function makeSpan(s, f, col) {
-  const st = flagsOf(f), sp = document.createElement("span");
+  const st = flagsOf(f), sp = document.createElement(st.lk ? "a" : "span");  // 링크는 <a>: 브라우저가 링크 끝에서 이어 쓴 글자를 링크 밖에 넣어 준다
   if (st.b) sp.style.fontWeight = "bold";
-  if (st.u) sp.style.textDecoration = "underline";
+  if (st.lk) { sp.dataset.lk = "1"; sp.className = "lk"; } else if (st.u) sp.style.textDecoration = "underline";
   if (st.sz) { sp.dataset.sz = st.sz; sp.style.fontSize = st.sz < 0 ? "0.6667em" : "1.5em"; }
-  if (col) sp.style.color = col;
+  if (col && !st.lk) sp.style.color = col;
   sp.textContent = s; return sp;
 }
 function makeImg(x) {
@@ -363,7 +370,7 @@ function buildFrag(text, runs, imgs) {  // 글+서식+이미지 -> 화면 조각
   for (const [a, b, f, c] of rs) {
     if (a < pos || b > text.length) continue;
     if (a > pos) put(frag, text.slice(pos, a));
-    const sp = makeSpan("", f, c); put(sp, text.slice(a, b)); frag.append(sp); pos = b;
+    const sp = makeSpan("", f, c); put(sp, text.slice(a, b)); if (f & 16) sp.href = urlOf(sp.textContent) || "#"; frag.append(sp); pos = b;
   }
   if (pos < text.length) put(frag, text.slice(pos));
   return frag;
@@ -394,8 +401,8 @@ function serialize(root = body) {
     s = s.replace(/\r/g, "").replace(/​/g, "").replace(/ /g, " ");
     if (!s) return;
     const a = text.length; text += s; const b = text.length;
-    const fl = (st.b ? 1 : 0) | (st.u ? 2 : 0) | (st.sz < 0 ? 4 : st.sz > 0 ? 8 : 0);
-    const col = st.col && st.col !== TEXT_DEFAULT ? st.col : "";
+    const fl = (st.b ? 1 : 0) | (st.u && !st.lk ? 2 : 0) | (st.sz < 0 ? 4 : st.sz > 0 ? 8 : 0) | (st.lk ? 16 : 0);
+    const col = st.col && st.col !== TEXT_DEFAULT && !st.lk ? st.col : "";
     if (fl || col) {
       const l = runs[runs.length - 1];
       if (l && l[1] === a && l[2] === fl && (l[3] || "") === col) l[1] = b;
@@ -421,13 +428,14 @@ function serialize(root = body) {
         if (css.color) ns.col = rgbHex(css.color) || ns.col;
       }
       if (ch.dataset && ch.dataset.sz !== undefined) ns.sz = +ch.dataset.sz;
+      if (tag === "A" || (ch.dataset && ch.dataset.lk)) ns.lk = true;
       if (tag === "DIV" || tag === "P") {
         if (text && !text.endsWith("\n")) emit("\n", st);
         walk(ch, ns);
       } else walk(ch, ns);
     }
   };
-  walk(root, { b: false, u: false, sz: 0, col: "" });
+  walk(root, { b: false, u: false, sz: 0, col: "", lk: false });
   return { text, runs, imgs };
 }
 
@@ -613,6 +621,41 @@ function setColor(c) {
 for (const ev of ["touchstart", "mousedown", "pointerdown"]) $("#pal").addEventListener(ev, snapRange, { capture: true, passive: true });
 $("#pal").addEventListener("mousedown", e => e.preventDefault());
 $("#pal").append(...SWATCH.map(c => { const i = document.createElement("i"); i.style.background = c; i.onclick = () => setColor(c); return i; }));
+function linkOf(n) { return n && (n.nodeType === 1 ? n : n.parentNode) ? (n.nodeType === 1 ? n : n.parentNode).closest("[data-lk]") : null; }
+function toggleLink() {
+  body.focus();
+  const cur = selRange();
+  let r = cur && !cur.collapsed ? cur : alive(palRange) && !palRange.collapsed ? palRange : alive(lastSel) ? lastSel : cur || (alive(palRange) ? palRange : null);
+  palRange = null; lastSel = null;
+  if (!r) { info("링크로 만들 웹 주소를 먼저 드래그해서 선택해 주세요."); return; }
+  r = r.cloneRange();
+  const lk = linkOf(r.startContainer) || (r.collapsed ? null : linkOf(r.endContainer));
+  if (lk && (r.collapsed || lk.contains(r.startContainer) || lk.contains(r.endContainer))) {  // 링크 위: 해제
+    const g = document.createRange(); g.selectNodeContents(lk);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(g); document.execCommand("unlink");  // 되돌리기 기록에도 남는다
+    if (document.querySelector("#body [data-lk]") && lk.isConnected) { lk.replaceWith(document.createTextNode(lk.textContent)); }
+    markDirty(); updateStrike(); return;
+  }
+  if (r.collapsed) { info("링크로 만들 웹 주소를 먼저 드래그해서 선택해 주세요."); return; }
+  const frag = r.cloneContents();
+  if (frag.querySelector("img")) { info("이미지가 섞여 있어요. 웹 주소만 선택해 주세요."); return; }
+  const raw = r.toString(), href = urlOf(raw);
+  if (!href) { info("선택한 글자가 웹 주소가 아니에요.\n웹 주소(예: https://example.com 또는 www.example.com)만 드래그해서 선택해 주세요."); return; }
+  const lead = raw.length - raw.trimStart().length, trail = raw.length - raw.trimEnd().length;
+  const sp = document.createElement("a"); sp.dataset.lk = "1"; sp.className = "lk"; sp.textContent = raw.trim(); sp.href = href;
+  const out = document.createDocumentFragment();
+  if (lead) out.append(document.createTextNode(raw.slice(0, lead)));
+  out.append(sp);
+  if (trail) out.append(document.createTextNode(raw.slice(raw.length - trail)));
+  insertNodes(r, out); markDirty(); updateStrike();
+}
+$("#tools").addEventListener("touchstart", e => { if (e.target.closest('[data-a="link"]')) snapRange(true); }, { capture: true, passive: true });
+body.addEventListener("click", e => {  // 링크를 누르면 바로 접속
+  const lk = e.target.closest && e.target.closest("[data-lk]"); if (!lk) return;
+  e.preventDefault();
+  const s = getSelection(); if (s && !s.isCollapsed) return;
+  const href = urlOf(lk.textContent); if (href) window.open(href, "_blank", "noopener");
+});
 $("#tools").addEventListener("mousedown", e => e.preventDefault());
 $("#tools").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -622,6 +665,7 @@ $("#tools").addEventListener("click", e => {
   else if (a === "underline") { document.execCommand("styleWithCSS", false, true); document.execCommand("underline"); markDirty(); }
   else if (a === "color") { snapRange(true); $("#pal").classList.toggle("on"); }
   else if (a === "img") { $("#imgFile").click(); }
+  else if (a === "link") toggleLink();
   else if (a === "box") { document.execCommand("insertText", false, BOX_OFF + " "); updateStrike(); markDirty(); }
   else if (a === "undo") { document.execCommand("undo"); ensureSentinel(); updateStrike(); markDirty(); }
   else if (a === "redo") { document.execCommand("redo"); ensureSentinel(); updateStrike(); markDirty(); }
@@ -1038,7 +1082,7 @@ async function setSetting(patch) {
   try { await commit(d => Object.assign(d, patch)); } catch (e) { say("#setMsg", e.message, true); }
   renderSettings(); updateStrike();
 }
-const M_VERSION = "1.0.8", M_UPDATED = "2026. 11. 30.", CONTACT = "emailofplo@gmail.com";
+const M_VERSION = "1.0.9", M_UPDATED = "2026. 12. 7.", CONTACT = "emailofplo@gmail.com";
 const SET_CATS = [["gen", "일반"], ["ui", "UI"], ["save", "저장"], ["trash", "휴지통"], ["info", "정보"]];
 let setCat = "gen";
 function renderSettings() {
