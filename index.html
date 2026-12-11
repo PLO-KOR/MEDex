@@ -319,6 +319,7 @@ function renderList() {
     const dot = document.createElement("span"); dot.className = "dot"; dot.style.background = n.color || "#ccc";
     const t = document.createElement("span"); t.className = "t";
     const h = document.createElement("b"); h.textContent = (n.fav ? "★ " : "") + n.title; if (n.fav) h.className = "star";
+    if (/^#[0-9a-fA-F]{6}$/.test(n.tcolor || "")) h.style.color = n.tcolor;  // 인덱스 글씨 색
     const sm = document.createElement("span"); sm.textContent = noteSummary(n);
     t.append(h, sm); m.append(dot, t); m.onclick = () => openNote(i);
     const more = document.createElement("button"); more.className = "more"; more.textContent = "⋯"; more.title = "더보기"; more.onclick = () => noteMenu(i);
@@ -969,6 +970,7 @@ function noteMenu(i) {
     { label: n.fav ? "★ 즐겨찾기 해제" : "☆ 즐겨찾기", fn: () => act(() => commit(d => { const x = needNote(d, ref); if (!x.fav && d.notes.filter(y => y.fav).length >= MAX_FAV) throw new Error("즐겨찾기는 최대 " + MAX_FAV + "개까지예요"); x.fav = !x.fav; })) },
     { label: "이름 변경", fn: async () => { const t = await ask("인덱스 이름", { value: n.title }); if (t && t.trim()) act(() => commit(d => { needNote(d, ref).title = t.trim().slice(0, 40); })); } },
     { label: "색 변경", fn: () => colorSheet(c => act(() => commit(d => { needNote(d, ref).color = c; }))) },
+    { label: "글씨 색 변경", fn: () => colorSheet(c => act(() => commit(d => { const x = needNote(d, ref); if (c) x.tcolor = c.toUpperCase(); else delete x.tcolor; })), true) },
   ];
   if (has) items.push({ label: "암호 변경", fn: () => act(() => changePassword(ref)) }, { label: "암호 초기화 (해제)", fn: () => act(() => resetPassword(ref)) });
   else items.push({ label: "암호 설정", fn: () => act(() => setPassword(ref)) });
@@ -983,11 +985,14 @@ $("#btnMenu").onclick = async () => {
   S.cur = null; show("listScr"); renderList();
   const i = findNote(S.data, ref); if (i >= 0) noteMenu(i);
 };
-function colorSheet(cb) {
+function colorSheet(cb, withDefault) {
   const w = document.createElement("div"); w.className = "sw";
   for (const c of [...PALETTE, "#EF4444", "#22C55E", "#3B82F6", "#F97316", "#EC4899"]) { const x = document.createElement("i"); x.style.background = c; x.onclick = () => { $("#sheet").close(); cb(c); }; w.append(x); }
   const ci = document.createElement("input"); ci.type = "color"; ci.value = "#F2C94C"; ci.style.cssText = "width:56px;height:40px;padding:0;margin:0;border:0"; ci.onchange = () => { $("#sheet").close(); cb(ci.value); };
-  w.append(ci); sheet("색 변경", [{ node: w }]);
+  w.append(ci);
+  const it = [{ node: w }];
+  if (withDefault) it.push({ label: "기본 색으로", fn: () => cb("") });
+  sheet(withDefault ? "글씨 색 변경" : "색 변경", it);
 }
 async function askNewPw() {
   for (;;) {
@@ -1082,7 +1087,7 @@ async function setSetting(patch) {
   try { await commit(d => Object.assign(d, patch)); } catch (e) { say("#setMsg", e.message, true); }
   renderSettings(); updateStrike();
 }
-const M_VERSION = "1.0.9", M_UPDATED = "2026. 12. 7.", CONTACT = "emailofplo@gmail.com";
+const M_VERSION = "1.0.10", M_UPDATED = "2026. 12. 12.", CONTACT = "emailofplo@gmail.com";
 const SET_CATS = [["gen", "일반"], ["ui", "UI"], ["save", "저장"], ["trash", "휴지통"], ["info", "정보"]];
 let setCat = "gen";
 function renderSettings() {
