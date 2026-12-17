@@ -71,7 +71,7 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 #imgSel .chips button{border:0;background:#eef0fb;border-radius:7px;min-width:34px;height:30px;font-size:13px;padding:0 7px;color:#1f2937}
 #imgSel .chips button.del{background:#fee2e2;color:#b91c1c}
 #body{flex:1;overflow:auto;padding:14px 14px 40vh;font-size:17px;line-height:1.55;white-space:pre-wrap;word-break:break-word;outline:none;color:var(--ink);-webkit-user-select:text;user-select:text;caret-color:var(--ink)}
-::highlight(done){text-decoration:line-through}
+::highlight(done){text-decoration:line-through;text-decoration-thickness:1.5px;text-decoration-skip-ink:none}
 #title{flex:1;min-width:0;font-size:18px;font-weight:700;border:0;background:transparent;padding:6px;border-radius:8px;color:var(--ink)}
 #title:focus{outline:2px solid var(--acc);background:#fff}
 dialog{border:0;border-radius:16px;padding:20px;width:min(92vw,360px);box-shadow:0 10px 40px rgba(0,0,0,.3)}
@@ -1087,7 +1087,7 @@ async function setSetting(patch) {
   try { await commit(d => Object.assign(d, patch)); } catch (e) { say("#setMsg", e.message, true); }
   renderSettings(); updateStrike();
 }
-const M_VERSION = "1.0.10", M_UPDATED = "2026. 12. 12.", CONTACT = "emailofplo@gmail.com";
+const M_VERSION = "1.0.11", M_UPDATED = "2026. 12. 16.", CONTACT = "emailofplo@gmail.com";
 const SET_CATS = [["gen", "일반"], ["ui", "UI"], ["save", "저장"], ["trash", "휴지통"], ["info", "정보"]];
 let setCat = "gen";
 function renderSettings() {
