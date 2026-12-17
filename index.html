@@ -205,7 +205,14 @@ const validImgs = l => Array.isArray(l) && l.length <= 400 && l.every(x => x && 
 const imgSrc = x => "data:image/" + x.t + ";base64," + x.d;
 const imgSig = l => (l || []).map(x => x.t + ":" + x.w + ":" + x.d.length + ":" + x.d.slice(-24)).join("|");
 const MAX_FAV = 2, MAX_SYMBOLS = 50, MAX_SYMBOL_LEN = 20, TRASH_DAYS = 30, PW_RULE = /^[A-Za-z][0-9]{4}$/;
+function newId() { try { return Array.from(crypto.getRandomValues(new Uint8Array(8)), x => x.toString(16).padStart(2, "0")).join(""); } catch (_) { return Math.random().toString(16).slice(2, 10) + Date.now().toString(16); } }
+function ensureIds(d) {  // 모든 인덱스(휴지통 포함)에 고유 ID. 있으면 유지, 겹치면 새로 만든다
+  const seen = new Set(), all = d.notes.slice();
+  for (const e of (Array.isArray(d.trash) ? d.trash : [])) if (e && e.note && typeof e.note === "object") all.push(e.note);
+  for (const n of all) { if (typeof n.id !== "string" || !n.id || seen.has(n.id)) n.id = newId(); seen.add(n.id); }
+}
 function normalizeNotes(d) {
+  ensureIds(d);
   let c = 0;
   for (const n of d.notes) { if (n.fav && ++c > MAX_FAV) n.fav = false; if ("imgs" in n && !validImgs(n.imgs)) delete n.imgs; }
   d.notes = d.notes.map((n, i) => [n, i]).sort((a, b) => (b[0].fav ? 1 : 0) - (a[0].fav ? 1 : 0) || a[1] - b[1]).map(x => x[0]);
@@ -299,6 +306,7 @@ function commit(mutator) {
 const S = { fileId: null, data: null, cur: null /* {ref,pwKey,pwSalt,title} */ };
 function findNote(d, ref) {
   if (!ref) return -1;
+  if (ref.id) { const k = d.notes.findIndex(n => n.id === ref.id); if (k >= 0) return k; }
   const ok = (n) => n.title === ref.title && n.color === ref.color;
   if (d.notes[ref.idx] && ok(d.notes[ref.idx])) return ref.idx;
   let i = d.notes.findIndex(ok); if (i >= 0) return i;
@@ -849,7 +857,7 @@ async function openNote(i) {
     }
     const runs = fmt && fsig === crc32(text) ? fmt : [];
     if (!validImgs(imgs)) imgs = [];
-    S.cur = { ref: { idx, title: n.title, color: n.color }, key, salt: validPw(n.pw) ? n.pw.s : null };
+    S.cur = { ref: { id: n.id, idx, title: n.title, color: n.color }, key, salt: validPw(n.pw) ? n.pw.s : null };
     $("#title").value = n.title;
     $("#editor").style.setProperty("--tint", tint(n.color || "#F2C94C"));
     renderBody(text, runs, imgs);
@@ -871,7 +879,7 @@ async function saveNow(auto) {
     if (S.cur.salt) { const p = { text: snap.text }; if (snap.runs.length) { p.fmt = snap.runs; p.fsig = crc32(snap.text); } if (snap.imgs.length) p.imgs = snap.imgs; encd = await encryptPayload(S.cur.key, p); }
     await commit(d => {
       let i = findNote(d, ref);
-      if (i < 0) { d.notes.push({ title, color: ref.color, text: "" }); i = d.notes.length - 1; }
+      if (i < 0) { d.notes.push({ id: ref.id || newId(), title, color: ref.color, text: "" }); i = d.notes.length - 1; }
       const n = d.notes[i];
       if (validPw(n.pw) || S.cur.salt) {
         if (!S.cur.key || !validPw(n.pw) || n.pw.s !== S.cur.salt) throw new Error("다른 기기에서 암호가 바뀌었어요. 목록으로 나갔다가 다시 열어 주세요 (이 내용은 저장하지 않았어요).");
@@ -882,7 +890,7 @@ async function saveNow(auto) {
         if (snap.imgs.length) n.imgs = snap.imgs; else delete n.imgs;
       }
       n.title = title;
-      S.cur.ref = { idx: i, title, color: n.color };
+      S.cur.ref = { id: n.id, idx: i, title, color: n.color };
     });
     // 입력 중에 더 고쳤으면 dirty 유지
     const now = serialize();
@@ -965,7 +973,7 @@ async function act(fn, ok) {
 const needNote = (d, ref) => { const i = findNote(d, ref); if (i < 0) throw new Error("인덱스를 찾을 수 없어요. 새로고침 후 다시 해 보세요"); return d.notes[i]; };
 function noteMenu(i) {
   const n = S.data.notes[i]; if (!n) return;
-  const ref = { idx: i, title: n.title, color: n.color }, has = validPw(n.pw);
+  const ref = { id: n.id, idx: i, title: n.title, color: n.color }, has = validPw(n.pw);
   const items = [
     { label: n.fav ? "★ 즐겨찾기 해제" : "☆ 즐겨찾기", fn: () => act(() => commit(d => { const x = needNote(d, ref); if (!x.fav && d.notes.filter(y => y.fav).length >= MAX_FAV) throw new Error("즐겨찾기는 최대 " + MAX_FAV + "개까지예요"); x.fav = !x.fav; })) },
     { label: "이름 변경", fn: async () => { const t = await ask("인덱스 이름", { value: n.title }); if (t && t.trim()) act(() => commit(d => { needNote(d, ref).title = t.trim().slice(0, 40); })); } },
@@ -1087,7 +1095,7 @@ async function setSetting(patch) {
   try { await commit(d => Object.assign(d, patch)); } catch (e) { say("#setMsg", e.message, true); }
   renderSettings(); updateStrike();
 }
-const M_VERSION = "1.0.11", M_UPDATED = "2026. 12. 16.", CONTACT = "emailofplo@gmail.com";
+const M_VERSION = "1.0.12", M_UPDATED = "2026. 12. 17.", CONTACT = "emailofplo@gmail.com";
 const SET_CATS = [["gen", "일반"], ["ui", "UI"], ["save", "저장"], ["trash", "휴지통"], ["info", "정보"]];
 let setCat = "gen";
 function renderSettings() {
@@ -1172,7 +1180,7 @@ $("#btnAdd").onclick = async () => {
   busy(true);
   try {
     let k = 0;
-    await commit(d => { k = d.notes.length; d.notes.push({ title: (t.trim() || "새 메모").slice(0, 40), color: PALETTE[k % PALETTE.length], text: "" }); });
+    await commit(d => { k = d.notes.length; d.notes.push({ id: newId(), title: (t.trim() || "새 메모").slice(0, 40), color: PALETTE[k % PALETTE.length], text: "" }); });
     renderList(); busy(false); openNote(S.data.notes.length - 1);
   } catch (e) { say("#listMsg", e.message, true); }
   finally { busy(false); }
@@ -1208,7 +1216,7 @@ async function applyRemote(nd) {
     const runs = fmt && fsig === crc32(text) ? fmt : [];
     if (!validImgs(imgs)) imgs = [];
     if (dirty) return;  // 그 사이 입력을 시작했으면 건드리지 않는다
-    S.cur.ref = { idx: i, title: n.title, color: n.color };
+    S.cur.ref = { id: n.id, idx: i, title: n.title, color: n.color };
     if (document.activeElement !== $("#title")) $("#title").value = n.title;
     $("#editor").style.setProperty("--tint", tint(n.color || "#F2C94C"));
     const now = serialize();
