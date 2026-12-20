@@ -60,6 +60,10 @@ header.bar h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;
 .tools button{flex:none;min-width:42px;height:40px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:15px;padding:0 10px}
 .tools button:active,.tools button.on{background:#E5E7EB}
 .tools .sep{width:6px;flex:none}
+#subBar{display:none;flex:none;padding:4px 8px 0;border-bottom:1px solid var(--line);background:rgba(255,255,255,.4)}
+#subBar.on{display:flex}
+#subBar button{flex:0 0 33.333%;max-width:33.333%;box-sizing:border-box;height:32px;border:1px solid transparent;border-bottom:0;border-radius:10px 10px 0 0;background:rgba(0,0,0,.07);color:#6B7280;font-size:14px;padding:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#subBar button.on{background:rgba(255,255,255,.85);color:#111827;font-weight:700;border-color:var(--line)}
 #pal{display:none;flex-wrap:wrap;gap:8px;padding:8px 10px;background:#fff;border-bottom:1px solid var(--line)}
 #pal.on{display:flex}
 #pal i{width:34px;height:34px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #9CA3AF}
@@ -122,11 +126,14 @@ dialog .acts{display:flex;gap:8px;justify-content:flex-end}
     <button data-a="box" title="체크박스">□</button>
     <button data-a="img" title="이미지 넣기 (복사한 이미지는 그냥 붙여넣기)">🖼</button>
     <button data-a="sym" title="즐겨찾는 기호">★</button>
+    <button data-a="sub" title="세부 메모장 추가 / 제거 (한 인덱스에 최대 3개)" style="font-size:13px;font-weight:700">추가/제거</button>
     <button data-a="link" title="웹 주소를 드래그한 뒤 누르면 눌러서 접속하는 링크가 돼요 (링크 위에서 다시 누르면 해제)" style="font-size:13px;font-weight:700">Link</button>
+    <button data-a="cols" id="btnCols" title="다단: 보고 싶은 단(페이지) 고르기 (PC에서 메모창을 키우면 생기는 단)" style="font-size:13px;font-weight:700">다단</button>
     <span class="sep"></span>
     <button data-a="undo" title="되돌리기 (Ctrl+Z)">↶</button>
     <button data-a="redo" title="다시 실행 (Ctrl+Y)">↷</button>
   </div>
+  <div id="subBar"></div>
   <div id="pal"></div>
   <input type="file" id="imgFile" accept="image/*" multiple hidden>
   <div class="msg" id="edMsg"></div>
@@ -383,6 +390,86 @@ function buildFrag(text, runs, imgs) {  // 글+서식+이미지 -> 화면 조각
   }
   if (pos < text.length) put(frag, text.slice(pos));
   return frag;
+}
+/* ===== 세부 메모장 / 다단: 글이 담기는 칸(cell) = {text, fmt, fsig, imgs}. PC와 같은 저장 모양 ===== */
+const mkNode = (t, props) => Object.assign(document.createElement(t), props || {});
+const SUB_MAX = 3, COLS_MAX = 5, CONTENT_KEYS = ["text", "fmt", "fsig", "imgs", "cols", "subs", "sname"];
+const subCount = w => 1 + (w.subs || []).length;
+const subDict = (w, k) => k === 0 ? w : w.subs[k - 1];
+const subName = (w, k) => { const nm = k === 0 ? w.sname : w.subs[k - 1].name; return typeof nm === "string" && nm.trim() ? nm : "메모 " + (k + 1); };
+function cellOf(w, k, c, create) {
+  const sd = subDict(w, k); if (c === 0) return sd;
+  if (create) { sd.cols = sd.cols || []; while (sd.cols.length < c) sd.cols.push({ text: "" }); return sd.cols[c - 1]; }
+  return (sd.cols && sd.cols[c - 1]) || { text: "" };
+}
+function pickContent(src) { const o = {}; for (const k of CONTENT_KEYS) if (src && src[k] !== undefined) o[k] = JSON.parse(JSON.stringify(src[k])); if (typeof o.text !== "string") o.text = ""; return o; }
+function normWork(w) {
+  const fixCell = x => { if (typeof x.text !== "string") x.text = ""; if (x.imgs !== undefined && !validImgs(x.imgs)) delete x.imgs; };
+  const fixCols = sd => {
+    if (!Array.isArray(sd.cols)) { delete sd.cols; return; }
+    sd.cols = sd.cols.slice(0, COLS_MAX - 1).map(x => (x && typeof x === "object") ? x : {}); sd.cols.forEach(fixCell);
+    while (sd.cols.length && !sd.cols[sd.cols.length - 1].text && !(sd.cols[sd.cols.length - 1].imgs || []).length) sd.cols.pop();
+    if (!sd.cols.length) delete sd.cols;
+  };
+  fixCell(w); if (typeof w.sname !== "string") delete w.sname;
+  w.subs = Array.isArray(w.subs) ? w.subs.filter(x => x && typeof x === "object").slice(0, SUB_MAX - 1) : [];
+  for (const x of w.subs) { fixCell(x); if (typeof x.name !== "string") delete x.name; fixCols(x); }
+  if (!w.subs.length) delete w.subs;
+  fixCols(w); return w;
+}
+function stash() {  // 지금 화면의 글을 작업본(S.cur.work)의 해당 칸에 옮겨 둔다
+  if (!S.cur || !S.cur.work) return;
+  const sn = serialize(), c = cellOf(S.cur.work, S.cur.sub, S.cur.col, true);
+  c.text = sn.text;
+  if (sn.runs.length) { c.fmt = sn.runs; c.fsig = crc32(sn.text); } else { delete c.fmt; delete c.fsig; }
+  if (sn.imgs.length) c.imgs = sn.imgs; else delete c.imgs;
+}
+function showCell() {
+  const c = cellOf(S.cur.work, S.cur.sub, S.cur.col, false), text = c.text || "";
+  renderBody(text, c.fmt && c.fsig === crc32(text) ? c.fmt : [], validImgs(c.imgs) ? c.imgs : []);
+  renderSubBar();
+}
+function renderSubBar() {
+  const w = S.cur.work, bar = $("#subBar"), cnt = subCount(w); bar.textContent = "";
+  bar.classList.toggle("on", cnt >= 2);
+  for (let i = 0; i < cnt; i++) {
+    const b = mkNode("button", { textContent: subName(w, i), className: i === S.cur.sub ? "on" : "", title: subName(w, i) });
+    b.onclick = () => switchSub(i); b.ondblclick = () => renameSub(i); bar.append(b);
+  }
+  $("#btnCols").textContent = S.cur.col ? "다단 ·" + (S.cur.col + 1) : "다단";
+}
+function switchSub(i) { if (i === S.cur.sub) return; stash(); S.cur.sub = i; S.cur.col = 0; showCell(); body.scrollTop = 0; }
+function switchCol(c) { if (c === S.cur.col) return; stash(); S.cur.col = c; showCell(); body.scrollTop = 0; }
+async function renameSub(i) {
+  const w = S.cur.work, t = await ask("세부 메모장 이름", { value: subName(w, i) }); if (t === null || !t.trim()) return;
+  if (i === 0) w.sname = t.trim().slice(0, 20); else w.subs[i - 1].name = t.trim().slice(0, 20);
+  renderSubBar(); markDirty();
+}
+function subSheet() {
+  stash(); const w = S.cur.work, k = S.cur.sub, cnt = subCount(w), items = [];
+  if (cnt < SUB_MAX) items.push({ label: "세부 메모장 추가", fn: () => {
+    const used = new Set(Array.from({ length: cnt }, (_, i) => subName(w, i))); let num = 1; while (used.has("메모 " + num)) num++;
+    (w.subs = w.subs || []).push({ name: "메모 " + num, text: "" }); S.cur.sub = cnt; S.cur.col = 0; showCell(); markDirty();
+  } });
+  else items.push({ node: mkNode("p", { textContent: "세부 메모장은 최대 " + SUB_MAX + "개까지예요", style: "margin:6px 8px;color:#6B7280;font-size:14px" }) });
+  items.push({ label: "이름 변경", fn: () => renameSub(k) });
+  if (cnt > 1) items.push({ label: "'" + subName(w, k) + "' 제거…", danger: true, fn: async () => {
+    if (!(await ask("'" + subName(w, k) + "' 세부 메모장을 정말 삭제할까요?\n이 세부 메모장의 글과 이미지가 모두 사라지고 되돌릴 수 없어요.", { noInput: true }))) return;
+    if (k === 0) { const nx = w.subs.shift(); for (const key of CONTENT_KEYS) if (key !== "subs") delete w[key]; for (const key of ["text", "fmt", "fsig", "imgs", "cols"]) if (nx[key] !== undefined) w[key] = nx[key]; w.text = w.text || ""; if (typeof nx.name === "string") w.sname = nx.name; }
+    else w.subs.splice(k - 1, 1);
+    if (!w.subs || !w.subs.length) delete w.subs;
+    S.cur.sub = Math.max(0, Math.min(k, subCount(w) - 1)); S.cur.col = 0; showCell(); markDirty();
+  } });
+  sheet("세부 메모장", items);
+}
+function colsSheet() {
+  stash(); const w = S.cur.work, k = S.cur.sub, g = [];
+  for (let c = 0; c < COLS_MAX; c++) {
+    const cell = cellOf(w, k, c, false), has = (cell.text || "").trim() || (cell.imgs || []).length;
+    g.push({ label: (c === S.cur.col ? "✓ " : "") + (c + 1) + "단" + (has ? "  ●" : ""), fn: () => switchCol(c) });
+  }
+  g.push({ node: mkNode("p", { textContent: "● 는 글이 들어 있는 단이에요. PC에서 메모창을 키우면 단이 나란히 보여요.", style: "margin:6px 8px;color:#6B7280;font-size:13px" }) });
+  sheet("다단 (보고 싶은 단 고르기)", g);
 }
 function renderBody(text, runs, imgs) {
   hideImgSel();
@@ -675,6 +762,8 @@ $("#tools").addEventListener("click", e => {
   else if (a === "color") { snapRange(true); $("#pal").classList.toggle("on"); }
   else if (a === "img") { $("#imgFile").click(); }
   else if (a === "link") toggleLink();
+  else if (a === "sub") subSheet();
+  else if (a === "cols") colsSheet();
   else if (a === "box") { document.execCommand("insertText", false, BOX_OFF + " "); updateStrike(); markDirty(); }
   else if (a === "undo") { document.execCommand("undo"); ensureSentinel(); updateStrike(); markDirty(); }
   else if (a === "redo") { document.execCommand("redo"); ensureSentinel(); updateStrike(); markDirty(); }
@@ -845,7 +934,7 @@ async function openNote(i) {
     S.fileId = r.id; S.data = r.data;
     const n = S.data.notes[Math.min(i, S.data.notes.length - 1)];
     const idx = S.data.notes.indexOf(n);
-    let text = n.text || "", fmt = n.fmt, fsig = n.fsig, imgs = n.imgs, key = null;
+    let src = n, key = null;
     if (validPw(n.pw)) {
       busy(false);
       const pw = await ask("'" + n.title + "' 인덱스의 암호를 입력하세요", { secret: true });
@@ -853,14 +942,12 @@ async function openNote(i) {
       busy(true);
       key = await unlockKey(n.pw, pw);
       if (!key) { busy(false); await ask("암호가 맞지 않아요", { noInput: true }); return; }
-      if (validEnc(n.enc)) { const p = await decryptPayload(key, n.enc); text = p.text || ""; fmt = p.fmt; fsig = p.fsig; imgs = p.imgs; }
+      if (validEnc(n.enc)) src = await decryptPayload(key, n.enc);
     }
-    const runs = fmt && fsig === crc32(text) ? fmt : [];
-    if (!validImgs(imgs)) imgs = [];
-    S.cur = { ref: { id: n.id, idx, title: n.title, color: n.color }, key, salt: validPw(n.pw) ? n.pw.s : null };
+    S.cur = { ref: { id: n.id, idx, title: n.title, color: n.color }, key, salt: validPw(n.pw) ? n.pw.s : null, work: normWork(pickContent(src)), sub: 0, col: 0 };
     $("#title").value = n.title;
     $("#editor").style.setProperty("--tint", tint(n.color || "#F2C94C"));
-    renderBody(text, runs, imgs);
+    showCell();
     dirty = false; say("#edMsg", "");
     push("editor");
     body.scrollTop = 0;
@@ -872,22 +959,23 @@ async function saveNow(auto) {
   if (!S.cur || (auto && !dirty)) return;
   if (saving) { saveTimer = setTimeout(() => saveNow(auto), 800); return; }
   saving = true; say("#edMsg", "저장 중…");
+  stash();
   const snap = serialize(), title = $("#title").value.trim() || S.cur.ref.title, ref = S.cur.ref;
+  const content = normWork(pickContent(S.cur.work));  // 모든 세부 메모장/단의 내용 (저장 순간의 복사본)
   try {
     // 암호화는 비동기라서 commit 안에서 쓰지 않고 먼저 만들어 둔다
     let encd = null;
-    if (S.cur.salt) { const p = { text: snap.text }; if (snap.runs.length) { p.fmt = snap.runs; p.fsig = crc32(snap.text); } if (snap.imgs.length) p.imgs = snap.imgs; encd = await encryptPayload(S.cur.key, p); }
+    if (S.cur.salt) encd = await encryptPayload(S.cur.key, content);
     await commit(d => {
       let i = findNote(d, ref);
       if (i < 0) { d.notes.push({ id: ref.id || newId(), title, color: ref.color, text: "" }); i = d.notes.length - 1; }
       const n = d.notes[i];
       if (validPw(n.pw) || S.cur.salt) {
         if (!S.cur.key || !validPw(n.pw) || n.pw.s !== S.cur.salt) throw new Error("다른 기기에서 암호가 바뀌었어요. 목록으로 나갔다가 다시 열어 주세요 (이 내용은 저장하지 않았어요).");
-        n.enc = encd; n.text = ""; delete n.fmt; delete n.fsig; delete n.imgs;
+        n.enc = encd; n.text = ""; for (const k of CONTENT_KEYS) if (k !== "text") delete n[k];
       } else {
-        n.text = snap.text;
-        if (snap.runs.length) { n.fmt = snap.runs; n.fsig = crc32(snap.text); } else { delete n.fmt; delete n.fsig; }
-        if (snap.imgs.length) n.imgs = snap.imgs; else delete n.imgs;
+        for (const k of CONTENT_KEYS) delete n[k];
+        Object.assign(n, JSON.parse(JSON.stringify(content)));
       }
       n.title = title;
       S.cur.ref = { id: n.id, idx: i, title, color: n.color };
@@ -1016,15 +1104,15 @@ async function checkOld(ref, old) {
   const i = findNote(S.data, ref), n = S.data.notes[i];
   if (!n || !validPw(n.pw) || !(await unlockKey(n.pw, old))) throw new Error("현재 암호가 맞지 않아요");
 }
-async function plainOf(n, key) { return validEnc(n.enc) ? await decryptPayload(key, n.enc) : { text: n.text || "", fmt: n.fmt, fsig: n.fsig, imgs: n.imgs }; }
+async function plainOf(n, key) { return validEnc(n.enc) ? await decryptPayload(key, n.enc) : pickContent(n); }
 async function setPassword(ref) {
   busy(false);
   const pw = await askNewPw(); if (pw === null) return;
   busy(true);
   await commit(async d => {
     const n = needNote(d, ref); if (validPw(n.pw)) throw new Error("이미 암호가 설정돼 있어요");
-    const p = { text: n.text || "" }; if (n.fmt) { p.fmt = n.fmt; p.fsig = n.fsig; } if (validImgs(n.imgs) && n.imgs.length) p.imgs = n.imgs;
-    const m = await makePw(pw); n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; delete n.fmt; delete n.fsig; delete n.imgs;
+    const p = pickContent(n);
+    const m = await makePw(pw); n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; for (const k of CONTENT_KEYS) if (k !== "text") delete n[k];
   });
 }
 async function changePassword(ref) {
@@ -1036,7 +1124,7 @@ async function changePassword(ref) {
   await commit(async d => {
     const n = needNote(d, ref), key = validPw(n.pw) ? await unlockKey(n.pw, old) : null; if (!key) throw new Error("현재 암호가 맞지 않아요");
     const p = await plainOf(n, key), m = await makePw(pw);
-    n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; delete n.fmt; delete n.fsig; delete n.imgs;
+    n.pw = m.pw; n.enc = await encryptPayload(m.key, p); n.text = ""; for (const k of CONTENT_KEYS) if (k !== "text") delete n[k];
   });
 }
 async function resetPassword(ref) {
@@ -1047,8 +1135,8 @@ async function resetPassword(ref) {
   await commit(async d => {
     const n = needNote(d, ref), key = validPw(n.pw) ? await unlockKey(n.pw, old) : null; if (!key) throw new Error("현재 암호가 맞지 않아요");
     const p = await plainOf(n, key);
-    n.text = p.text || ""; if (p.fmt) { n.fmt = p.fmt; n.fsig = p.fsig; } else { delete n.fmt; delete n.fsig; }
-    if (validImgs(p.imgs) && p.imgs.length) n.imgs = p.imgs; else delete n.imgs;
+    for (const k of CONTENT_KEYS) delete n[k];
+    Object.assign(n, normWork(pickContent(p)));
     delete n.pw; delete n.enc;
   });
 }
@@ -1096,7 +1184,7 @@ async function setSetting(patch) {
   try { await commit(d => Object.assign(d, patch)); } catch (e) { say("#setMsg", e.message, true); }
   renderSettings(); updateStrike();
 }
-const M_VERSION = "1.0.16", M_UPDATED = "2026. 12. 19.", CONTACT = "emailofplo@gmail.com";
+const M_VERSION = "1.0.17", M_UPDATED = "2026. 12. 20.", CONTACT = "emailofplo@gmail.com";
 const SET_CATS = [["gen", "일반"], ["ui", "UI"], ["save", "저장"], ["trash", "휴지통"], ["info", "정보"]];
 let setCat = "gen";
 function renderSettings() {
@@ -1209,17 +1297,19 @@ async function applyRemote(nd) {
     const leave = msg => { S.cur = null; dirty = false; show("listScr"); renderList(); say("#listMsg", msg, true); };
     if (i < 0) return leave("다른 기기에서 이 인덱스가 바뀌거나 삭제됐어요");
     const n = nd.notes[i];
-    let text = n.text || "", fmt = n.fmt, fsig = n.fsig, imgs = n.imgs;
+    let src = n;
     if (S.cur.salt || validPw(n.pw)) {
       if (!S.cur.key || !validPw(n.pw) || n.pw.s !== S.cur.salt) return leave("다른 기기에서 암호가 바뀌었어요. 다시 열어 주세요");
-      if (validEnc(n.enc)) { const p = await decryptPayload(S.cur.key, n.enc); text = p.text || ""; fmt = p.fmt; fsig = p.fsig; imgs = p.imgs; }
+      if (validEnc(n.enc)) src = await decryptPayload(S.cur.key, n.enc);
     }
-    const runs = fmt && fsig === crc32(text) ? fmt : [];
-    if (!validImgs(imgs)) imgs = [];
     if (dirty) return;  // 그 사이 입력을 시작했으면 건드리지 않는다
     S.cur.ref = { id: n.id, idx: i, title: n.title, color: n.color };
     if (document.activeElement !== $("#title")) $("#title").value = n.title;
     $("#editor").style.setProperty("--tint", tint(n.color || "#F2C94C"));
+    const w2 = normWork(pickContent(src));
+    S.cur.work = w2; S.cur.sub = Math.min(S.cur.sub, subCount(w2) - 1);
+    const c2 = cellOf(w2, S.cur.sub, S.cur.col, false), text = c2.text || "", runs = c2.fmt && c2.fsig === crc32(text) ? c2.fmt : [], imgs = validImgs(c2.imgs) ? c2.imgs : [];
+    renderSubBar();
     const now = serialize();
     if (now.text !== text || JSON.stringify(now.runs) !== JSON.stringify(runs) || imgSig(now.imgs) !== imgSig(imgs)) {
       const off = caretOffset(), top = body.scrollTop;
